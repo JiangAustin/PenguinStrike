@@ -7,6 +7,7 @@ extension SnowScene {
     func setupBuddiesIfNeeded() {
         while Cfg.buddyCounts.count < BuddyKind.allCases.count { Cfg.buddyCounts.append(1) }
         if !Cfg.dockBuddyEnabled {
+            endGame()
             for b in buddies {
                 b.ladderNode?.removeFromParent()
                 b.parachuteNode?.removeFromParent()
@@ -61,6 +62,7 @@ extension SnowScene {
         let buddy = SnowBuddy(kind: kind, root: root, body: body, pawF: pawF,
                               x: x, y: y, dir: dir, speed: spd,
                               prefersDock: prefersDock, groundSide: side, offset: rnd(0, 2.8))
+        buddy.persona = nth
         buddies.append(buddy)
         if animatePop {
             root.setScale(0.1)
@@ -414,6 +416,9 @@ extension SnowScene {
         guard Cfg.dockBuddyEnabled else { return nil }
         for b in buddies.reversed() where !b.root.isHidden {
             if b.kind == .penguin && (t < hideUntil || b.root.alpha < 0.5) { continue }
+            if game == .fish && b.kind == .penguin { continue }
+            if game == .march && b.kind == .penguin,
+               let sign = b.root.childNode(withName: "speech"), sign.contains(b.root.convert(m, from: self)) { return b }
             let cx = b.wallSide != 0 ? (b.wallSide < 0 ? b.x + 22 : b.x - 22) : b.x
             let cy = b.wallSide != 0 ? b.y : (b.y + 22)
             let dx = m.x - cx
@@ -476,6 +481,9 @@ extension SnowScene {
         b.napUntil = 0
         b.slipUntil = 0
         b.root.childNode(withName: "speech")?.removeFromParent()
+        if b.kind == .penguin {
+            say(["大鹅：不许加班！", "摸鱼：再睡五分钟…", "小胖：鱼呢？"][b.persona], b, 2)
+        }
         // 彩蛋：2 秒内连击 3 次触发「圣诞狂欢礼花 + 全员一起跳跃」
         if t - b.lastTapT < 2.0 { b.tapCount += 1 } else { b.tapCount = 1 }
         b.lastTapT = t
@@ -987,7 +995,7 @@ extension SnowScene {
                 if let bubble = b.root.childNode(withName: "speech") {
                     bubble.xScale = b.root.xScale < 0 ? -1 : 1
                     let pad = bubble.frame.width / 2 + 4
-                    bubble.position = CGPoint(x: (min(size.width - pad, max(pad, b.x)) - b.x) * bubble.xScale, y: 60)
+                    bubble.position = CGPoint(x: (min(size.width - pad, max(pad, b.x)) - b.x) * bubble.xScale, y: game == .march ? 68 : 60)
                 }
             }
             if b.jellyWobbleT > 0 { b.jellyWobbleT = max(0, b.jellyWobbleT - dt) }
@@ -1029,6 +1037,10 @@ extension SnowScene {
                 b.body.yScale = 1.0
             }
 
+            if b.kind == .penguin, let game {
+                play(game, b, dt)
+                continue
+            }
             if b.ladderProgress >= 0 {
                 b.ladderProgress += dt / 1.35
                 let p = min(1.0, b.ladderProgress)
@@ -1511,6 +1523,9 @@ extension SnowScene {
                     if Bool.random() { b.dir = -b.dir }
                     b.action = .stroll
                     b.speed = rnd(36, 58)
+                    if b.kind == .penguin {
+                        b.speed *= [1.2, 0.7, 1.0][b.persona]
+                    }
                     b.timer = rnd(2.5, 5.5)
                 }
             case .throwBall:

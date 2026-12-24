@@ -1,27 +1,58 @@
 import Cocoa
 import Carbon.HIToolbox
 import SpriteKit
+import os
 
 extension AppDelegate {
     var penguinCommands: [(String, Selector)] {
-        [(bossKey == nil ? "老板来了！" : "老板来了！    ⌃⌥B", #selector(boss)),
+        [((["老板来了！"] + bossKeyLabels).joined(separator: "  "), #selector(boss)),
+         ("📣 集体罢工", #selector(march)), ("🐟 鼠标钓企鹅", #selector(fish)),
          ("冰面打滑", #selector(slip)), ("集体午睡", #selector(nap)),
          ("举牌下班", #selector(leave))]
     }
 
     func registerBossKey() {
-        var event = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        let result = InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
-            DispatchQueue.main.async { (NSApp.delegate as? AppDelegate)?.boss() }
+        var events = [kEventHotKeyPressed, kEventHotKeyReleased].map {
+            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32($0))
+        }
+        let result = InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
+            var key = EventHotKeyID()
+            guard GetEventParameter(event, EventParamName(kEventParamDirectObject),
+                                    EventParamType(typeEventHotKeyID), nil,
+                                    MemoryLayout<EventHotKeyID>.size, nil, &key) == noErr,
+                  key.signature == 0x50474E53 else { return OSStatus(eventNotHandledErr) }
+            let id = key.id
+            let down = GetEventKind(event) == kEventHotKeyPressed
+            DispatchQueue.main.async {
+                guard let app = NSApp.delegate as? AppDelegate else { return }
+                if down {
+                    if app.pressedBossKeys.insert(id).inserted { app.boss() }
+                } else {
+                    app.pressedBossKeys.remove(id)
+                }
+            }
             return noErr
-        }, 1, &event, nil, nil)
+        }, 2, &events, nil, nil)
         guard result == noErr else { return }
-        RegisterEventHotKey(UInt32(kVK_ANSI_B), UInt32(controlKey | optionKey),
-                            EventHotKeyID(signature: 0x50474E53, id: 1),
-                            GetApplicationEventTarget(), 0, &bossKey)
+        let shortcuts = [(optionKey, "⌃⌥B"), (shiftKey, "⌃⇧B")]
+        for (id, shortcut) in shortcuts.enumerated() {
+            var ref: EventHotKeyRef?
+            let status = RegisterEventHotKey(UInt32(kVK_ANSI_B), UInt32(controlKey | shortcut.0),
+                                             EventHotKeyID(signature: 0x50474E53, id: UInt32(id + 1)),
+                                             GetApplicationEventTarget(), 0, &ref)
+            if status == noErr { bossKeyLabels.append(shortcut.1) }
+        }
     }
 
-    @objc func boss() { closeSettings(); scene.hidePenguins() }
+    @objc func boss() {
+        closeSettings()
+        guard !stopRequested, !scene.hasFullscreenApp, scene.buddies.contains(where: { $0.kind == .penguin }) else { return }
+        scene.hidePenguins()
+        statusItem.button?.title = "🙈"
+        os_log("PenguinStrike: boss command received")
+    }
+    @objc func march() { closeSettings(); scene.startGame(.march) }
+    @objc func fish() { closeSettings(); scene.startGame(.fish) }
     @objc func slip() { closeSettings(); scene.slide() }
     @objc func nap() { closeSettings(); scene.sleepTogether() }
     @objc func leave() { closeSettings(); scene.announce("到点了，撤！") }
@@ -38,6 +69,7 @@ extension SnowScene {
 
     func hidePenguins() {
         guard hideUntil == 0 else { hideUntil = max(t, 0.001); return }
+        endGame()
         hideUntil = t + 6
         nextSlip = max(nextSlip, hideUntil + 5)
         nextNap = max(nextNap, hideUntil + 5)
@@ -53,6 +85,7 @@ extension SnowScene {
 
     func slide() {
         guard hideUntil == 0 else { return }
+        endGame()
         nextSlip = t + rnd(25, 48)
         for (index, bird) in standing.sorted(by: { $0.x < $1.x }).enumerated() {
             bird.root.childNode(withName: "speech")?.removeFromParent()
@@ -67,14 +100,15 @@ extension SnowScene {
 
     func sleepTogether() {
         guard hideUntil == 0 else { return }
+        endGame()
         nextNap = t + rnd(80, 135)
         nextSlip = max(t + 10, nextSlip)
         for b in standing {
             b.slipUntil = 0
-            b.napUntil = t + 8
+            b.napUntil = t + (b.persona == 1 ? 12 : 8)
             b.action = .idle
             b.timer = 1
-            say("Zzz", b, 8)
+            say(["休会！", "Zzz…", "梦里有鱼"][b.persona], b, Double(b.napUntil - t))
         }
     }
 
@@ -82,7 +116,7 @@ extension SnowScene {
         if let b = standing.first ?? penguins.first { say(text, b, 5) }
     }
 
-    private func say(_ message: String, _ b: SnowBuddy, _ duration: Double) {
+    func say(_ message: String, _ b: SnowBuddy, _ duration: Double) {
         b.root.childNode(withName: "speech")?.removeFromParent()
         let label = SKLabelNode(fontNamed: "PingFangSC-Semibold")
         label.text = message
@@ -112,6 +146,7 @@ extension SnowScene {
                 return
             }
             hideUntil = 0
+            (NSApp.delegate as? AppDelegate)?.statusItem.button?.title = "🐧"
             for (i, b) in penguins.enumerated() {
                 b.ladderNode?.isHidden = false
                 b.root.run(.sequence([.wait(forDuration: i == 0 ? 0 : 1),
@@ -119,6 +154,23 @@ extension SnowScene {
                                       .scaleY(to: 1, duration: 0.15)]), withKey: "hide")
                 if i == 0 { say("走了吗？", b, 2) }
             }
+        }
+        if let game {
+            let elapsed = t - gameStart
+            if elapsed >= (game == .march ? 16 : 20) || penguins.isEmpty {
+                endGame()
+            } else {
+                if game == .fish {
+                    let m = NSEvent.mouseLocation
+                    bait.position = CGPoint(x: min(size.width - 18, max(18, m.x + 15)),
+                                            y: min(size.height - 28, max(18, m.y - 16)))
+                }
+                return
+            }
+        }
+        if t >= nextMarch {
+            startGame(.march)
+            if game != nil { return }
         }
         if t >= nextNap { sleepTogether() }
         if t >= nextSlip { slide() }
@@ -133,5 +185,95 @@ extension SnowScene {
             }
             lastReminderHour = clock.hour
         }
+    }
+}
+
+extension SnowScene {
+    func startGame(_ mode: PenguinGame) {
+        guard hideUntil == 0, !hasFullscreenApp, !isPaused else { return }
+        let previous = game
+        endGame()
+        nextMarch = t + 240
+        guard previous != mode, !penguins.isEmpty else { return }
+        game = mode
+        gameStart = t
+        if mode == .fish {
+            bait.fontSize = 28
+            bait.verticalAlignmentMode = .center
+            bait.zPosition = 50
+            world.addChild(bait)
+        }
+        for b in penguins {
+            b.napUntil = 0
+            b.slipUntil = 0
+            b.wallSide = 0
+            b.windowPile = nil
+            b.ladderProgress = -1
+            b.ladderNode?.removeFromParent()
+            b.ladderNode = nil
+            removeParachute(b, floatAway: false)
+            b.falling = false
+            b.vx = 0
+            b.vy = 0
+            b.body.setScale(1)
+            b.action = .stroll
+            b.timer = 2
+            if mode == .march {
+                say(["拒绝加班！", "我要双休", "加鱼不加班"][b.persona], b, 16)
+            } else {
+                say(["排好队！", "我不饿…", "鱼！我的！"][b.persona], b, 2)
+            }
+        }
+    }
+
+    func flipSign(_ b: SnowBuddy) {
+        say(["别为难打工鹅", "我在带薪发呆", "两条鱼也行"][b.persona], b, 16)
+        b.jellyWobbleT = 0.5
+        spawnBurstParticles(at: b.root.position, hearts: true)
+    }
+
+    func endGame() {
+        guard game != nil else { return }
+        game = nil
+        bait.removeFromParent()
+        nextSlip = max(nextSlip, t + 8)
+        nextNap = max(nextNap, t + 12)
+        for b in penguins {
+            b.root.childNode(withName: "speech")?.removeFromParent()
+            b.body.zRotation = 0
+            b.body.position.y = 0
+            b.prefersDock = dockPile != nil
+            b.falling = b.y > (dockPile?.topY ?? 0) + 2
+            b.vy = 0
+            b.vx = 0
+        }
+    }
+
+    func play(_ mode: PenguinGame, _ b: SnowBuddy, _ dt: CGFloat) {
+        let age = t - gameStart
+        let i = b.persona
+        let floor = dockPile?.topY ?? 0
+        let target: CGFloat
+        let speed: CGFloat
+        if mode == .march {
+            target = size.width / 2 + sin(age * 0.56) * min(190, size.width * 0.14) + CGFloat(1-i) * 139
+            speed = 440
+        } else {
+            let center = min(size.width - 65, max(65, bait.position.x))
+            target = center + [52, -52, 0][i]
+            speed = [410, 285, 545][i]
+        }
+        let dx = target - b.x
+        if abs(dx) > 2 { b.dir = dx > 0 ? 1 : -1 }
+        let desired = max(-speed, min(speed, dx * 8))
+        b.vx += (desired - b.vx) * min(1, dt * (mode == .march ? 12 : 6))
+        b.x = min(size.width - 18, max(18, b.x + b.vx * dt))
+        let reach = mode == .fish && abs(dx) < 45 && bait.position.y > floor + 120
+        let level = floor + (reach ? [44, 0, 88][i] : 0)
+        b.y += (level - b.y) * min(1, dt * 9)
+        b.root.position = CGPoint(x: b.x, y: b.y)
+        b.root.xScale = b.dir
+        b.body.position.y = abs(sin(age * 10 + CGFloat(i))) * (reach ? 13 : 5)
+        b.body.zRotation = sin(age * 10 + CGFloat(i)) * 0.12 - abs(b.vx) / 2000
     }
 }

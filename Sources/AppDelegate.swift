@@ -5,7 +5,8 @@ import SpriteKit
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
     var window: OverlayWindow!
     var scene: SnowScene!
-    var bossKey: EventHotKeyRef?
+    var bossKeyLabels: [String] = []
+    var pressedBossKeys = Set<UInt32>()
     var statusItem: NSStatusItem!
     var settingsPanel: SettingsPanel?
     var globalClickMonitor: Any?
@@ -693,6 +694,8 @@ import SpriteKit
             actions.centerXAnchor.constraint(equalTo: strikeCard.centerXAnchor)
         ])
         actions.addArrangedSubview(makeLabel("你在上班，它们在过圣诞。", size: 13, weight: .bold))
+        let playRow = NSStackView()
+        playRow.spacing = 6
         let quickRow = NSStackView()
         quickRow.spacing = 6
         for (title, action) in penguinCommands {
@@ -700,9 +703,12 @@ import SpriteKit
                                     bg: PanelTheme.accentMint.withAlphaComponent(0.22), radius: 12, height: 30)
             button.onTap = { [weak self] in _ = self?.perform(action) }
             let isBoss = action == #selector(boss)
-            (isBoss ? actions : quickRow).addArrangedSubview(button)
+            let isPlay = action == #selector(march) || action == #selector(fish)
+            (isBoss ? actions : isPlay ? playRow : quickRow).addArrangedSubview(button)
+            if isPlay { button.widthAnchor.constraint(equalToConstant: 109).isActive = true }
             if isBoss { button.widthAnchor.constraint(equalToConstant: 224).isActive = true }
         }
+        actions.addArrangedSubview(playRow)
         actions.addArrangedSubview(quickRow)
 
         // 3B. 圣诞伙伴与场景装饰卡片（驯鹿 + 圣诞老人驾车 + 圣诞树 + 6 位桌面宠伙伴）

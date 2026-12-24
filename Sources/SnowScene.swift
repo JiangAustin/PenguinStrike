@@ -185,6 +185,7 @@ final class SnowScene: SKScene {
         var treeCooldown: CGFloat
         var snowmanInteractCooldown: CGFloat
         var peerCooldown: CGFloat
+        var persona = 0
         var napUntil: CGFloat = 0
         var slipUntil: CGFloat = 0
         var tapCount = 0
@@ -220,6 +221,11 @@ final class SnowScene: SKScene {
         }
     }
     var hideUntil: CGFloat = 0
+    enum PenguinGame { case march, fish }
+    var game: PenguinGame?
+    var gameStart: CGFloat = 0
+    var nextMarch: CGFloat = 90
+    let bait = SKLabelNode(text: "🐟")
     var nextSlip: CGFloat = 7
     var nextNap: CGFloat = 55
     var nextClockCheck: CGFloat = 0
@@ -305,6 +311,7 @@ final class SnowScene: SKScene {
     }
 
     func clearAll() {
+        endGame()
         while !flakes.isEmpty { recycle(at: flakes.count - 1) }
         for sweeper in sweepers {
             sweeper.node.removeAllActions()
@@ -448,6 +455,7 @@ final class SnowScene: SKScene {
 
     func applyFullscreenSceneVisibility(_ isFS: Bool) {
         if isFS {
+            endGame()
             applyDockFrame(nil, error: "全屏应用中程序坞已隐藏", trusted: dockTracker.isTrusted)
             draggedBuddy = nil
             cannonRoot.removeAllChildren()
@@ -629,6 +637,10 @@ final class SnowScene: SKScene {
     override func mouseDown(with event: NSEvent) {
         let m = event.location(in: self)
         if let buddy = buddyAt(m) {
+            if buddy.kind == .penguin && game == .march {
+                flipSign(buddy)
+                return
+            }
             removeParachute(buddy, floatAway: false)
             if let ln = buddy.ladderNode { ln.removeFromParent(); buddy.ladderNode = nil }
             buddy.ladderProgress = -1
